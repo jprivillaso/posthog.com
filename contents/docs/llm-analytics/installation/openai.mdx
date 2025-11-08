@@ -11,7 +11,7 @@ import NotableGenerationProperties from '../_snippets/notable-generation-propert
 
 <Step title="Install the PostHog SDK" badge="required">
 
-Setting up analytics starts with installing the PostHog SDK for your language. LLM analytics works best with our Python and Node SDKs.
+Setting up analytics starts with installing the PostHog SDK for your language. LLM analytics works best with our Python and Node SDKs, but can also be implemented in Elixir with manual event tracking.
 
 <MultiLanguage>
 
@@ -21,6 +21,11 @@ pip install posthog
 
 ```bash file=Node
 npm install @posthog/ai posthog-node
+```
+
+```elixir file=Elixir
+# Add to mix.exs
+{:posthog, "~> 0.1"}
 ```
 
 </MultiLanguage>
@@ -41,13 +46,18 @@ pip install openai
 npm install openai
 ```
 
+```elixir file=Elixir
+# Add to mix.exs
+{:openai_ex, "~> 0.8.4"}
+```
+
 </MultiLanguage>
 
 </Step>
 
 <Step title="Initialize PostHog and OpenAI client" badge="required">
 
-Initialize PostHog with your project API key and host from [your project settings](https://app.posthog.com/settings/project), then pass it to our OpenAI wrapper. 
+Initialize PostHog with your project API key and host from [your project settings](https://app.posthog.com/settings/project), then pass it to our OpenAI wrapper.
 
 <MultiLanguage>
 
@@ -86,9 +96,24 @@ const openai = new OpenAI({
 phClient.shutdown()
 ```
 
+```elixir
+# In config/config.exs - configure both PostHog and OpenAI
+config :posthog,
+  api_url: "<ph_client_api_host>",
+  api_key: "<ph_project_api_key>"
+
+config :openai,
+  api_key: System.get_env("OPENAI_API_KEY") # or hardcode for dev: "your_openai_api_key"
+
+# In your application code - initialize OpenAI client
+openai_config = OpenaiEx.new(Application.get_env(:openai, :api_key))
+
+# No need to initialize PostHog - it's configured globally and ready to use via Posthog.capture/3
+```
+
 </MultiLanguage>
 
-> **Note:** This also works with the `AsyncOpenAI` client. 
+> **Note:** This also works with the `AsyncOpenAI` client.
 
 
 <LLMsSDKsCallout />
@@ -113,7 +138,7 @@ response = client.responses.create(
     posthog_distinct_id="user_123", # optional
     posthog_trace_id="trace_123", # optional
     posthog_properties={"conversation_id": "abc123", "paid": True}, # optional
-    posthog_groups={"company": "company_id_in_your_db"},  # optional 
+    posthog_groups={"company": "company_id_in_your_db"},  # optional
     posthog_privacy_mode=False # optional
 )
 
@@ -128,19 +153,54 @@ const completion = await openai.responses.create({
     posthogDistinctId: "user_123", // optional
     posthogTraceId: "trace_123", // optional
     posthogProperties: { conversation_id: "abc123", paid: true }, // optional
-    posthogGroups: { company: "company_id_in_your_db" }, // optional 
+    posthogGroups: { company: "company_id_in_your_db" }, // optional
     posthogPrivacyMode: false // optional
 });
 
 console.log(completion.choices[0].message.content)
 ```
 
+```elixir
+# Make the OpenAI API call
+request = OpenaiEx.Chat.Completions.new(
+  model: "gpt-4o-mini",
+  messages: [
+    %{role: "user", content: "Tell me a fun fact about hedgehogs"}
+  ]
+)
+
+{:ok, response} = OpenaiEx.Chat.Completions.create(openai_config, request)
+
+# Manually send $ai_generation event to PostHog
+usage = Map.get(response, "usage", %{})
+
+Posthog.capture("$ai_generation", "user_123", %{
+  "$distinct_id" => "user_123", # posthogDistinctId equivalent
+  "$ai_trace_id" => "trace_123", # posthogTraceId equivalent
+  "$ai_model" => "gpt-4o-mini",
+  "$ai_provider" => "openai",
+  "$ai_input_tokens" => Map.get(usage, "prompt_tokens", 0),
+  "$ai_output_tokens" => Map.get(usage, "completion_tokens", 0),
+  "$ai_total_tokens" => Map.get(usage, "total_tokens", 0),
+  "conversation_id" => "abc123", # posthogProperties equivalent
+  "paid" => true
+})
+
+# Extract and print the response
+content = response
+  |> Map.get("choices", [])
+  |> List.first()
+  |> get_in(["message", "content"])
+
+IO.puts(content)
+```
+
 </MultiLanguage>
 
-> **Notes:** 
+> **Notes:**
 > - We also support the old `chat.completions` API.
 > - This works with responses where `stream=True`.
-> - If you want to capture LLM events anonymously, **don't** pass a distinct ID to the request. See our docs on [anonymous vs identified events](/docs/data/anonymous-vs-identified-events) to learn more. 
+> - If you want to capture LLM events anonymously, **don't** pass a distinct ID to the request. See our docs on [anonymous vs identified events](/docs/data/anonymous-vs-identified-events) to learn more.
 
 You can expect captured `$ai_generation` events to have the following properties:
 
@@ -154,6 +214,8 @@ You can expect captured `$ai_generation` events to have the following properties
 
 PostHog can also capture embedding generations as `$ai_embedding` events. Just make sure to use the same `posthog.ai.openai` client to do so:
 
+<MultiLanguage>
+
 ```python
 response = client.embeddings.create(
     input="The quick brown fox",
@@ -161,10 +223,36 @@ response = client.embeddings.create(
     posthog_distinct_id="user_123", # optional
     posthog_trace_id="trace_123",   # optional
     posthog_properties={"key": "value"} # optional
-    posthog_groups={"company": "company_id_in_your_db"}  # optional 
+    posthog_groups={"company": "company_id_in_your_db"}  # optional
     posthog_privacy_mode=False # optional
 )
 ```
+
+```elixir
+# Make the embeddings API call
+request = OpenaiEx.Embeddings.new(
+  model: "text-embedding-3-small",
+  input: "The quick brown fox"
+)
+
+{:ok, response} = OpenaiEx.Embeddings.create(openai_config, request)
+
+# Manually send $ai_generation event to PostHog
+usage = Map.get(response, "usage", %{})
+
+Posthog.capture("$ai_generation", "user_123", %{
+  "$distinct_id" => "user_123", # posthogDistinctId equivalent
+  "$ai_trace_id" => "trace_123", # posthogTraceId equivalent (use same trace_id to group operations)
+  "$ai_model" => "text-embedding-3-small",
+  "$ai_provider" => "openai",
+  "$ai_input_tokens" => Map.get(usage, "total_tokens", 0),
+  "$ai_output_tokens" => 0,
+  "$ai_total_tokens" => Map.get(usage, "total_tokens", 0),
+  "key" => "value" # posthogProperties equivalent
+})
+```
+
+</MultiLanguage>
 
 </Step>
 
